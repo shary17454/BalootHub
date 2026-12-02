@@ -56,16 +56,33 @@ jobs:
       - name: اختيار محاكي iPhone لإصدار iOS المطلوب
         id: sim
         run: |
+          runtime_id() {
+            xcrun simctl list runtimes --json | /usr/bin/ruby -rjson -e '
+              version = ENV.fetch("IOS_RUNTIME")
+              runtime = JSON.parse(STDIN.read).fetch("runtimes").find do |item|
+                item["isAvailable"] && item["identifier"].include?(".SimRuntime.iOS-") &&
+                  (item["version"] == version || item["version"].start_with?("#{version}."))
+              end
+              puts runtime["identifier"] if runtime
+            '
+          }
+          runtime="$(runtime_id)"
+          if [[ -z "$runtime" && "$RUNNER_ENVIRONMENT" == "github-hosted" ]]; then
+            xcodebuild -downloadPlatform iOS -buildVersion "$IOS_RUNTIME"
+            runtime="$(runtime_id)"
+          fi
+          if [[ -z "$runtime" ]]; then
+            printf 'Missing simulator runtime for iOS %s\n' "$IOS_RUNTIME" >&2
+            exit 1
+          fi
           sim="$(xcrun simctl list devices available --json | /usr/bin/ruby -rjson -e '
-            runtime = "com.apple.CoreSimulator.SimRuntime.iOS-#{ENV.fetch("IOS_RUNTIME").tr(".", "-")}"
-            runtimes = JSON.parse(STDIN.read).fetch("devices")
-            ids = runtimes.keys.select { |id| id == runtime || id.start_with?("#{runtime}-") }
-            devices = ids.flat_map { |id| runtimes.fetch(id) }
+            devices = JSON.parse(STDIN.read).fetch("devices").fetch(ARGV.fetch(0), [])
             device = devices.find { |d| d["isAvailable"] && d["name"].start_with?("iPhone") && !d["name"].include?("Duo") }
-            device ||= devices.find { |d| d["isAvailable"] && d["name"].start_with?("iPhone") }
-            abort "Missing an available iPhone simulator on iOS #{ENV.fetch("IOS_RUNTIME")}" unless device
-            puts device.fetch("udid")
-          ')"
+            puts device.fetch("udid") if device
+          ' "$runtime")"
+          if [[ -z "$sim" ]]; then
+            sim="$(xcrun simctl create "BalootHub CI iOS $IOS_RUNTIME" com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro "$runtime")"
+          fi
           printf 'id=%s\n' "$sim" >> "$GITHUB_OUTPUT"
       - name: بناء التطبيق وتشغيل الاختبارات
         id: test
