@@ -49,7 +49,7 @@
 
 ## البناء والنشر
 
-ابنِ واختبر وأرشف وارفع هذا الإصدار محليًا باستخدام Xcode 27.1 وSDK ‏iOS 27.1 فقط؛
+ابنِ واختبر وأرشف وارفع هذا الإصدار محليًا باستخدام Xcode 27 وسلسلة SDK ‏iOS 27.1 أو أحدث ضمن الإصدار 27؛
 لا يُستخدم Xcode Cloud في مسار إصداره. نجاح البناء لا يثبت قبول الرفع أو الإرسال للمراجعة.
 عند وجود أكثر من Xcode، حدد `DEVELOPER_DIR=/Applications/Xcode-27.app/Contents/Developer`
 للأمر نفسه ولا تغيّر إعداد الجهاز العام دون حاجة.
@@ -63,12 +63,12 @@ App Store Connect يجب التحقق منها هناك؛ لا تستنتج جا
 
 ## المتطلبات
 
-- Xcode 27.1 مع SDK ‏iOS 27.1 لميزات iPhone Duo والبناء الحالي.
-- iOS 17.0 فأعلى. **التطبيق يستهدف الآيفون والآيباد معًا** (`TARGETED_DEVICE_FAMILY = "1,2"`) مع دعم
+- Xcode 27.1 أو 27.2 ضمن سلسلة Xcode 27، مع SDK ‏iOS 27.1 على الأقل لميزات iPhone Duo.
+- يدعم iOS 18 والأحدث، ويظل الحد الأدنى للتثبيت iOS 17.0. **التطبيق يستهدف الآيفون والآيباد معًا** (`TARGETED_DEVICE_FAMILY = "1,2"`) مع دعم
   الاتجاهين الرأسي والأفقي على iPhone، والاتجاهات الأربعة على iPad وتعدد المهام (أُزيل `UIRequiresFullScreen`).
   طاولة اللعب تتبدّل بحسب عرض النافذة الفعلي عند طي iPhone Duo وفتحه، وتبقى قابلة للتمرير عند تكبير الخط.
   شاشة البداية تستخدم الصورة الأصلية رأسيًا، وتعرض زرًا أصليًا بحجم مناسب أفقيًا أو عند وجود مفصل نشط.
-  يلزم بناء التطبيق بـ Xcode 27.1 وSDK ‏iOS 27.1 واختباره على محاكي iPhone Duo للتحقق من التخطيط الكامل.
+  يلزم بناء التطبيق بـ Xcode 27 وSDK ‏iOS 27.1 أو أحدث ضمن الإصدار 27 واختباره على محاكي iPhone Duo للتحقق من التخطيط الكامل.
   رُوجعت الشاشات فعليًا على محاكي iPad في الوضعين الرأسي والأفقي (انظر «التحقق البصري» أدناه).
 - لا حاجة لأي حساب أو مفتاح API أو اتصال شبكة للميزات المحلية؛ غرفة اللعب الاختيارية تحتاج الاتصال بخدمتها.
 - للتوقيع والأرشفة الفعلية (Archive) على جهاز حقيقي أو للرفع إلى App Store Connect: حساب Apple Developer
@@ -101,24 +101,26 @@ cd Packages/BalootEngine && swift test
 ## GitHub Actions
 
 ملف [`ci.yml`](.github/workflows/ci.yml) يشغّل
-تلقائيًا عند كل `push`/`pull request` على `main`:
+عند الدفع إلى `main` أو `release/**`، ويمكن تشغيله يدويًا من Actions:
 
 1. `swift test` لحزمة `Packages/BalootEngine`.
-2. `xcodebuild test` (يبني Debug تلقائيًا)، ثم بناء Release على محاكي آيفون يختار CI معرّفه الفريد
-   لتجنب التباس الاسم بين إصدارات iOS. تحفظ حزمة نتائج الاختبارات عند النجاح والفشل.
+2. `xcodebuild test` (يبني Debug تلقائيًا) على محاكيَي iOS 18.6 و27.2، ثم بناء Release مرة واحدة. يختار CI الجهاز حسب الإصدار والمعرّف،
+   ويحفظ حزمة النتائج وإصدار Toolchain والتزام المصدر لكل صف.
 
-يستخدم عامل `xcode-27` ويفشل مبكرًا إن لم تكن سلسلة الأدوات Xcode 27؛ هذا فحص فقط،
+يتطلب عامل macOS يحمل الوسم `xcode-27` ومحاكيات iOS 18.6 و27.2. يمكن ضبط مسار Xcode في متغير المستودع
+`BALOOT_XCODE_DEVELOPER_DIR`. يتحقق سير العمل من سلسلة Xcode 27 وSDK المناسب،
 ولا ينفذ توقيعًا أو أرشفةً أو رفعًا. الأرشفة والتوزيع يتمان محليًا عبر Xcode 27.
 
 ## إصدار المتجر المحلي
 
 1. افحص `git status --short` و`git branch -avv` و`git log --graph --all`؛ لا تدمج فرعًا قبل التأكد من
    أنه غير موجود أصلًا في فرع الإصدار وأنه يخص هذا التطبيق. أنشئ فرع `release/<version>` من `main`
-   بعد نجاح الفحوص، ثم راجع الفرق واختبر التطبيق. لا توسِم نسخة غير مختبرة.
+   وراجع الفرق. استخدم `git branch -a --no-merged HEAD` لتحديد الفروع التي تحتاج دمجًا، وافحص كل فرع قبل الدمج.
+   بعد نجاح الاختبارات والتحقق من رقم البناء، أنشئ وسمًا موثقًا `v<version>-build<build>` من الالتزام نفسه قبل الأرشفة.
 2. راجع Version وBuild في التطبيق وكل امتداد موجود، وتحقق من أن رقم البناء جديد في App Store Connect.
    شغّل اختبارات المحرك والتطبيق على محاكي iPhone Duo في أوضاع الغلق والفتح، والعمودي والأفقي،
    والمظهر الفاتح والداكن. الاختبار على المحاكي لا يعوّض اختبار جهاز فعلي إذا توفر.
-3. افتح المشروع في Xcode 27.1 واختر Scheme ‏`BalootHub` ووجهة `Any iOS Device`، ثم
+3. افتح المشروع في Xcode 27 واختر Scheme ‏`BalootHub` ووجهة `Any iOS Device`، ثم
    Product → Archive. احتفظ بـ`.xcarchive` وملف dSYM وسجل البناء، وطابق Bundle ID
    `app.balooThub.ios` والفريق `4HM66AD594` والإصدار/البناء والـcommit المصدر قبل التوزيع.
 4. من Organizer اختر Distribute App → App Store Connect، أو صدّر باستخدام
@@ -129,6 +131,21 @@ cd Packages/BalootEngine && swift test
    اضبط **Automatically release this version** في صفحة الإصدار إن أردت النشر بعد موافقة Apple؛
    هذا إعداد للإصدار وليس إعداد تنزيل قسري على أجهزة المستخدمين. لا تخلط بين الرفع والمعالجة والإرسال
    وموافقة Apple، ولا تستبدل بناءً قيد المراجعة دون قرار واعٍ.
+
+للتصدير من أرشيف محلي موقّع، باستخدام مسار Xcode نفسه:
+
+```bash
+export DEVELOPER_DIR=/Applications/Xcode-27.app/Contents/Developer
+xcodebuild -version
+xcodebuild -exportArchive -archivePath build/BalootHub.xcarchive \
+  -exportOptionsPlist Config/ExportOptions-AppStore.plist -exportPath build/AppStore
+```
+
+ارفع ملف IPA الناتج في Transporter بعد التحقق من النسخة والبناء. في App Store Connect افتح إصدار البلوت
+ثم App Previews and Screenshots → iPhone Duo. ارفع صور التطبيق من الشاشة الخارجية بقياس 1398×2034
+والداخلية بقياس 2007×2853، أو الأبعاد المعكوسة للأفقي، من دون شفافية.
+راجع [مواصفات لقطات Apple](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/)
+و[خيارات إصدار المتجر](https://developer.apple.com/help/app-store-connect/manage-your-apps-availability/select-an-app-store-version-release-option/).
 
 ## بنية المشروع
 

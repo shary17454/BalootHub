@@ -60,6 +60,22 @@ extension View {
 
 /// مقاسات تخطيط مشتركة تعتمد عليها الشاشات العريضة.
 enum AppLayout {
+    /// يبقي المحتوى التفاعلي في جهة واحدة من المفصل النشط.
+    static func contentFrame(in size: CGSize, avoiding fold: CGRect?) -> CGRect {
+        let full = CGRect(origin: .zero, size: size)
+        guard let fold, fold.intersects(full) else { return full }
+        if fold.height > fold.width {
+            let left = CGRect(x: 0, y: 0, width: max(0, fold.minX), height: size.height)
+            let right = CGRect(x: min(size.width, fold.maxX), y: 0,
+                               width: max(0, size.width - fold.maxX), height: size.height)
+            return right.width >= 280 ? right : (left.width >= 280 ? left : full)
+        }
+        let top = CGRect(x: 0, y: 0, width: size.width, height: max(0, fold.minY))
+        let bottom = CGRect(x: 0, y: min(size.height, fold.maxY),
+                            width: size.width, height: max(0, size.height - fold.maxY))
+        return bottom.height >= 220 ? bottom : (top.height >= 220 ? top : full)
+    }
+
     /// الحد الأدنى لعرض طاولة اللاعبين الأربعة، وفق المساحة المتاحة لا نوع الجهاز.
     static let seatedTableMinimumWidth: CGFloat = 620
 
@@ -88,5 +104,15 @@ enum AppLayout {
     ) -> [GridItem] {
         let effectiveCount = dynamicTypeSize.isAccessibilitySize ? 1 : max(1, count)
         return Array(repeating: GridItem(.flexible(), spacing: spacing), count: effectiveCount)
+    }
+}
+
+extension GeometryProxy {
+    /// تعرض SwiftUI منطقة المفصل فقط عندما تعيق الشاشة عمل الواجهة.
+    var activeDivisionFrame: CGRect? {
+        if #available(iOS 27.1, *) {
+            return reservedRegions(kind: .division).first(where: \.isActive)?.frame
+        }
+        return nil
     }
 }

@@ -80,9 +80,9 @@ private struct BalootWelcomeView: View {
         GeometryReader { geometry in
             let scale = min(geometry.size.width / 592, geometry.size.height / 1280)
             let imageTop = (geometry.size.height - 1280 * scale) / 2
-            let fold = activeFold(in: geometry)
+            let fold = geometry.activeDivisionFrame
             let usesAdaptivePresentation = geometry.size.width > geometry.size.height || fold != nil
-            let foregroundFrame = WelcomeLayout.foregroundFrame(in: geometry.size, avoiding: fold)
+            let foregroundFrame = AppLayout.contentFrame(in: geometry.size, avoiding: fold)
 
             ZStack {
                 Color.black
@@ -173,13 +173,6 @@ private struct BalootWelcomeView: View {
         }
     }
 
-    private func activeFold(in geometry: GeometryProxy) -> CGRect? {
-        if #available(iOS 27.1, *) {
-            return geometry.reservedRegions(kind: .division).first(where: \.isActive)?.frame
-        }
-        return nil
-    }
-
     private var glowGradient: AngularGradient {
         AngularGradient(
             stops: [
@@ -193,23 +186,5 @@ private struct BalootWelcomeView: View {
             startAngle: .degrees(glowDegrees),
             endAngle: .degrees(glowDegrees + 360)
         )
-    }
-}
-
-enum WelcomeLayout {
-    /// يبقي زر البداية والنص في جهة واحدة من المفصل عند طي الشاشة الداخلية.
-    static func foregroundFrame(in size: CGSize, avoiding fold: CGRect?) -> CGRect {
-        let full = CGRect(origin: .zero, size: size)
-        guard let fold, fold.intersects(full) else { return full }
-        if fold.height > fold.width {
-            let left = CGRect(x: 0, y: 0, width: max(0, fold.minX), height: size.height)
-            let right = CGRect(x: min(size.width, fold.maxX), y: 0,
-                               width: max(0, size.width - fold.maxX), height: size.height)
-            return right.width >= 280 ? right : (left.width >= 280 ? left : full)
-        }
-        let top = CGRect(x: 0, y: 0, width: size.width, height: max(0, fold.minY))
-        let bottom = CGRect(x: 0, y: min(size.height, fold.maxY),
-                            width: size.width, height: max(0, size.height - fold.maxY))
-        return bottom.height >= 220 ? bottom : (top.height >= 220 ? top : full)
     }
 }

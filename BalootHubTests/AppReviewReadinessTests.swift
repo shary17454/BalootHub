@@ -45,18 +45,28 @@ final class DuoLayoutTests: XCTestCase {
         XCTAssertFalse(AppLayout.usesSeatedTable(width: 900, dynamicTypeSize: .accessibility1))
     }
 
-    func testWelcomeControlsMoveClearOfVerticalFold() {
+    func testAvailableTableWidthUsesPaneWhenFoldIsActive() {
+        let size = CGSize(width: 950, height: 670)
+        let fold = CGRect(x: 460, y: 0, width: 30, height: 670)
+        let unfolded = AppLayout.contentFrame(in: size, avoiding: nil)
+        let folded = AppLayout.contentFrame(in: size, avoiding: fold)
+        XCTAssertEqual(unfolded, CGRect(origin: .zero, size: size))
+        XCTAssertTrue(AppLayout.usesSeatedTable(width: unfolded.width, dynamicTypeSize: .large))
+        XCTAssertFalse(AppLayout.usesSeatedTable(width: folded.width, dynamicTypeSize: .large))
+    }
+
+    func testInteractiveContentMovesClearOfVerticalFold() {
         let display = CGSize(width: 950, height: 670)
         let fold = CGRect(x: 460, y: 0, width: 30, height: 670)
-        let frame = WelcomeLayout.foregroundFrame(in: display, avoiding: fold)
+        let frame = AppLayout.contentFrame(in: display, avoiding: fold)
         XCTAssertEqual(frame, CGRect(x: 490, y: 0, width: 460, height: 670))
         XCTAssertFalse(frame.intersects(fold))
     }
 
-    func testWelcomeControlsMoveClearOfHorizontalFold() {
+    func testInteractiveContentMovesClearOfHorizontalFold() {
         let display = CGSize(width: 670, height: 950)
         let fold = CGRect(x: 0, y: 460, width: 670, height: 30)
-        let frame = WelcomeLayout.foregroundFrame(in: display, avoiding: fold)
+        let frame = AppLayout.contentFrame(in: display, avoiding: fold)
         XCTAssertEqual(frame, CGRect(x: 0, y: 490, width: 670, height: 460))
         XCTAssertFalse(frame.intersects(fold))
     }

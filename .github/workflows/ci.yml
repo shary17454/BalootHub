@@ -2,84 +2,92 @@ name: CI
 
 on:
   push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+    branches: [main, 'release/**']
+  workflow_dispatch:
 
-# دفعة جديدة على نفس الفرع تُلغي التشغيل السابق بدل مزاحمته على العدّادات.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  DEVELOPER_DIR: ${{ vars.BALOOT_XCODE_DEVELOPER_DIR || '/Applications/Xcode-27.app/Contents/Developer' }}
 
 jobs:
   engine-tests:
     name: اختبارات محرك BalootEngine
     runs-on: xcode-27
+    timeout-minutes: 20
     steps:
+      - name: التحقق من Xcode 27
+        run: |
+          xcodebuild -version | tee xcode-version.txt
+          grep -Eq '^Xcode 27\.[0-9]+' xcode-version.txt
+          xcrun swift --version
       - uses: actions/checkout@v4
-      - name: عرض إصدار Swift
-        run: swift --version
-      - name: تشغيل swift test
+      - name: تشغيل اختبارات المحرك
         working-directory: Packages/BalootEngine
-        run: swift test
+        run: xcrun swift test
 
   app-build-and-test:
-    name: بناء واختبار تطبيق BalootHub
+    name: اختبار BalootHub على iOS ${{ matrix.runtime }}
     runs-on: xcode-27
-    timeout-minutes: 25
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: ['18.6', '27.2']
+    env:
+      IOS_RUNTIME: ${{ matrix.runtime }}
     steps:
       - uses: actions/checkout@v4
-      - name: عرض إصدار Xcode
+      - name: تسجيل البيئة والتحقق من SDK
         run: |
-          xcodebuild -version
-          xcodebuild -version | head -1 | grep -Eq '^Xcode 27(\.|$)'
-      - name: اختيار جهاز محاكاة آيفون متاح
+          xcodebuild -version | tee xcode-version.txt
+          grep -Eq '^Xcode 27\.[0-9]+' xcode-version.txt
+          sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          printf '%s\n' "$sdk" | tee simulator-sdk.txt
+          grep -Eq '^27\.([1-9][0-9]*)(\.|$)' simulator-sdk.txt
+          git rev-parse HEAD > source-commit.txt
+      - name: اختيار محاكي iPhone لإصدار iOS المطلوب
         id: sim
         run: |
-          SIMULATOR_ID=$(xcrun simctl list devices available --json | /usr/bin/ruby -rjson -e '
-            devices = JSON.parse(STDIN.read).fetch("devices").values.flatten
-            device = devices.find { |item| item["isAvailable"] && item.fetch("name").start_with?("iPhone") }
-            puts device.fetch("udid") if device
-          ')
-          if [ -z "$SIMULATOR_ID" ]; then
-            echo "لم يُعثر على أي محاكي آيفون متاح" >&2
-            xcrun simctl list devices available >&2
-            exit 1
-          fi
-          echo "استخدام المحاكي: $SIMULATOR_ID"
-          echo "id=$SIMULATOR_ID" >> "$GITHUB_OUTPUT"
-
-      # `xcodebuild test` يبني الهدف بنفسه، فخطوة بناء منفصلة قبله كانت تُضاعف
-      # زمن التشغيل بلا فائدة.
-      - name: بناء واختبار (Debug)
-        run: >
-          xcodebuild test
-          -scheme BalootHub
-          -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.id }}"
-          -destination-timeout 120
-          -parallel-testing-enabled NO
-          -testLanguage ar
-          -testRegion SA
-          -resultBundlePath TestResults.xcresult
-          -skipMacroValidation
-          CODE_SIGNING_ALLOWED=NO
-
-      # نسخة Release تسلك مسارات كود مختلفة وتُبنى بتحسينات مختلفة، فبناء Debug وحده لا يثبت أن نسخة
-      # المتجر تُبنى أصلًا.
-      - name: بناء نسخة Release
-        run: >
-          xcodebuild build
-          -scheme BalootHub
-          -configuration Release
-          -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.id }}"
-          -destination-timeout 120
-          -skipMacroValidation
-          CODE_SIGNING_ALLOWED=NO
-
-      - name: حفظ نتائج الاختبارات للمراجعة
+          sim="$(xcrun simctl list devices available --json | /usr/bin/ruby -rjson -e '
+            runtime = "com.apple.CoreSimulator.SimRuntime.iOS-#{ENV.fetch("IOS_RUNTIME").tr(".", "-")}"
+            runtimes = JSON.parse(STDIN.read).fetch("devices")
+            ids = runtimes.keys.select { |id| id == runtime || id.start_with?("#{runtime}-") }
+            devices = ids.flat_map { |id| runtimes.fetch(id) }
+            device = devices.find { |d| d["isAvailable"] && d["name"].start_with?("iPhone") && !d["name"].include?("Duo") }
+            device ||= devices.find { |d| d["isAvailable"] && d["name"].start_with?("iPhone") }
+            abort "Missing an available iPhone simulator on iOS #{ENV.fetch("IOS_RUNTIME")}" unless device
+            puts device.fetch("udid")
+          ')"
+          printf 'id=%s\n' "$sim" >> "$GITHUB_OUTPUT"
+      - name: بناء التطبيق وتشغيل الاختبارات
+        id: test
+        env:
+          SIMULATOR_ID: ${{ steps.sim.outputs.id }}
+        run: |
+          xcodebuild test -project BalootHub.xcodeproj -scheme BalootHub \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -destination-timeout 120 \
+            -parallel-testing-enabled NO -testLanguage ar -testRegion SA \
+            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 90 \
+            -resultBundlePath TestResults.xcresult CODE_SIGNING_ALLOWED=NO
+      - name: بناء Release
+        if: ${{ !cancelled() && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') && matrix.runtime == '27.2' }}
+        run: |
+          xcodebuild build -project BalootHub.xcodeproj -scheme BalootHub \
+            -configuration Release -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
+      - name: حفظ الأدلة
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results
-          path: TestResults.xcresult
-          retention-days: 7
+          name: ios-${{ matrix.runtime }}-verification
+          path: |
+            TestResults.xcresult
+            xcode-version.txt
+            simulator-sdk.txt
+            source-commit.txt
+          retention-days: 14

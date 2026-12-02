@@ -200,8 +200,9 @@ struct BalootGamePlayView: View {
     @ViewBuilder
     private var tableLayout: some View {
         GeometryReader { geometry in
+            let frame = AppLayout.contentFrame(in: geometry.size, avoiding: geometry.activeDivisionFrame)
             ScrollView {
-                if AppLayout.usesSeatedTable(width: geometry.size.width, dynamicTypeSize: dynamicTypeSize) {
+                if AppLayout.usesSeatedTable(width: frame.width, dynamicTypeSize: dynamicTypeSize) {
                     seatedTableLayout
                 } else {
                     VStack(spacing: AppSpacing.lg) {
@@ -212,6 +213,8 @@ struct BalootGamePlayView: View {
                     }
                 }
             }
+            .frame(width: frame.width, height: frame.height)
+            .position(x: frame.midX, y: frame.midY)
         }
     }
 
