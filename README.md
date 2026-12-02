@@ -53,6 +53,8 @@
 لا يُستخدم Xcode Cloud في مسار إصداره. نجاح البناء لا يثبت قبول الرفع أو الإرسال للمراجعة.
 عند وجود أكثر من Xcode، حدد `DEVELOPER_DIR=/Applications/Xcode-27.app/Contents/Developer`
 للأمر نفسه ولا تغيّر إعداد الجهاز العام دون حاجة.
+في GitHub Actions يستخدم منفّذ `xcode-27` نسخة Xcode المختارة عليه، ويمكن ضبط
+`BALOOT_XCODE_DEVELOPER_DIR` لمسار مختلف على المنفّذ عند الحاجة.
 
 ## سياسة التجارة
 
