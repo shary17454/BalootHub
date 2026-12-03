@@ -149,6 +149,7 @@ final class SubscriptionStore {
     private let ownerEntitlementOverride: BalootPlusOwnerEntitlementOverride
     @ObservationIgnored private var transactionUpdatesTask: Task<Void, Never>?
     @ObservationIgnored private var subscriptionStatusUpdatesTask: Task<Void, Never>?
+    @ObservationIgnored private var entitlementRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var entitlementRefreshGeneration = 0
 
     private(set) var products: [Product] = []
@@ -294,20 +295,41 @@ final class SubscriptionStore {
 
     func refreshEntitlements() async {
         entitlementRefreshGeneration &+= 1
-        let generation = entitlementRefreshGeneration
-        var activeProductIDs: Set<String> = []
-
-        for await result in Transaction.currentEntitlements {
-            guard let transaction = try? Self.verifiedTransaction(from: result) else { continue }
-            guard productIDs.contains(transaction.productID) else { continue }
-            guard transaction.revocationDate == nil, !transaction.isUpgraded else { continue }
-            // StoreKit includes auto-renewable subscriptions in billing grace period.
-            // Filtering expirationDate here would incorrectly remove that valid entitlement.
-            activeProductIDs.insert(transaction.productID)
+        if let entitlementRefreshTask {
+            await entitlementRefreshTask.value
+            return
         }
 
-        guard generation == entitlementRefreshGeneration, !Task.isCancelled else { return }
-        purchasedProductIDs = activeProductIDs
+        let task = Task<Void, Never> { [weak self] in
+            await self?.applyLatestEntitlements()
+        }
+        entitlementRefreshTask = task
+        await task.value
+    }
+
+    private func applyLatestEntitlements() async {
+        defer { entitlementRefreshTask = nil }
+
+        // If another update arrives during a read, repeat it before letting any
+        // caller inspect the result, including a just-completed purchase.
+        while !Task.isCancelled {
+            let generation = entitlementRefreshGeneration
+            var activeProductIDs: Set<String> = []
+
+            for await result in Transaction.currentEntitlements {
+                guard let transaction = try? Self.verifiedTransaction(from: result) else { continue }
+                guard productIDs.contains(transaction.productID) else { continue }
+                guard transaction.revocationDate == nil, !transaction.isUpgraded else { continue }
+                // StoreKit still includes subscriptions in billing grace period.
+                activeProductIDs.insert(transaction.productID)
+            }
+
+            guard !Task.isCancelled else { return }
+            if generation == entitlementRefreshGeneration {
+                purchasedProductIDs = activeProductIDs
+                return
+            }
+        }
     }
 
     func hasAccess(to feature: BalootPlusFeature) -> Bool {
