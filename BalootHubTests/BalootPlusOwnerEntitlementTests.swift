@@ -43,19 +43,28 @@ final class BalootPlusOwnerEntitlementTests: XCTestCase {
         XCTAssertFalse(BalootPlusOwnerEntitlementOverride().isUnlocked(defaults: defaults, environment: [:]))
     }
 
-    func testOwnerEmailIsNotStoredInShippedAppSources() throws {
+    func testOwnerEmailOnlyAppearsAsThePublicReportRecipient() throws {
         let projectRoot = try Self.projectRoot()
         let shippedSourceRoot = projectRoot.appendingPathComponent("BalootHub")
         let ownerEmail = "sharyalhwaid@gmail.com"
+        let reportSource = shippedSourceRoot.appendingPathComponent("App/IssueReportView.swift")
+        let approvedDeclaration = "static let recipient = \"\(ownerEmail)\""
 
         let matches = try Self.textFiles(in: shippedSourceRoot).filter { file in
             let text = try String(contentsOf: file, encoding: .utf8)
-            return text.localizedCaseInsensitiveContains(ownerEmail)
+            let matchingLines = text.split(whereSeparator: \.isNewline)
+                .filter { $0.localizedCaseInsensitiveContains(ownerEmail) }
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+
+            if file.standardizedFileURL == reportSource.standardizedFileURL {
+                return matchingLines != [approvedDeclaration]
+            }
+            return !matchingLines.isEmpty
         }
 
         XCTAssertTrue(
             matches.isEmpty,
-            "Owner email must not be stored in shipped app sources:\n\(matches.map(\.path).joined(separator: "\n"))"
+            "The owner email is only allowed as the public report recipient:\n\(matches.map(\.path).joined(separator: "\n"))"
         )
     }
 

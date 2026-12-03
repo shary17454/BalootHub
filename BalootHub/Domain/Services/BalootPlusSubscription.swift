@@ -174,8 +174,12 @@ final class SubscriptionStore {
     }
 
     var isPremiumUnlocked: Bool {
-        ownerEntitlementOverride.isUnlocked()
-            || !purchasedProductIDs.isDisjoint(with: Set(productIDs))
+        let hasStoreEntitlement = !purchasedProductIDs.isDisjoint(with: Set(productIDs))
+#if DEBUG
+        return ownerEntitlementOverride.isUnlocked() || hasStoreEntitlement
+#else
+        return hasStoreEntitlement
+#endif
     }
 
     var isBusy: Bool {
