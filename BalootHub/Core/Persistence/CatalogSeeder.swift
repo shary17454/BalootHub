@@ -9,6 +9,7 @@ enum CatalogSeeder {
         do {
             try refresh(context: context)
         } catch {
+            context.rollback()
             AppLogger.persistence.error("Catalog refresh failed: \(error.localizedDescription, privacy: .private)")
         }
     }

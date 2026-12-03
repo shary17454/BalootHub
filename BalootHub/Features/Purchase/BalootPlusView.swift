@@ -14,7 +14,6 @@ struct BalootPlusView: View {
                 hero
                 plansSection
                 servicesSection
-                reviewReadinessSection
             }
             .padding(AppSpacing.md)
             .adaptiveContentWidth()
@@ -65,7 +64,7 @@ struct BalootPlusView: View {
 
             if subscriptionStore.isLoading || subscriptionStore.isPurchasing {
                 ProgressView("جارِ التحميل…")
-            } else if subscriptionStore.products.isEmpty {
+            } else if subscriptionStore.products.count < subscriptionStore.configuredProducts.count {
                 Button("إعادة المحاولة") {
                     Task { await subscriptionStore.loadProducts() }
                 }
@@ -95,7 +94,7 @@ struct BalootPlusView: View {
 
     private func planCard(_ configuredProduct: BalootPlusProduct) -> some View {
         let storeProduct = subscriptionStore.product(for: configuredProduct)
-        let price = storeProduct?.displayPrice ?? configuredProduct.recommendedSaudiPrice
+        let price = storeProduct?.displayPrice ?? "تعذّر تحميل البيانات".localized
 
         return VStack(alignment: .leading, spacing: AppSpacing.sm) {
             HStack(alignment: .firstTextBaseline) {
@@ -124,12 +123,6 @@ struct BalootPlusView: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(storeProduct == nil || subscriptionStore.isBusy || subscriptionStore.isPremiumUnlocked)
-
-            if storeProduct == nil {
-                Text("السعر أعلاه هو السعر المقترح. السعر النهائي يظهر من App Store بعد إنشاء المنتج وإتاحته.")
-                    .font(AppTypography.caption)
-                    .foregroundStyle(AppColor.textSecondary)
-            }
         }
         .padding(AppSpacing.md)
         .background(AppColor.surface, in: RoundedRectangle(cornerRadius: AppRadius.medium))
@@ -163,20 +156,6 @@ struct BalootPlusView: View {
                 .background(AppColor.surface, in: RoundedRectangle(cornerRadius: AppRadius.small))
             }
         }
-    }
-
-    private var reviewReadinessSection: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.xs) {
-            Text("معلومات المراجعة")
-                .font(AppTypography.title)
-                .foregroundStyle(AppColor.textPrimary)
-            Text("معرّفات المنتجات المطلوبة في App Store Connect: app.balooThub.ios.plus.monthly و app.balooThub.ios.plus.yearly ضمن مجموعة Baloot Plus. يجب إرفاق لقطة شاشة مراجعة لكل اشتراك قبل إرسال الإصدار.")
-                .font(AppTypography.caption)
-                .foregroundStyle(AppColor.textSecondary)
-        }
-        .padding(AppSpacing.md)
-        .background(AppColor.surface, in: RoundedRectangle(cornerRadius: AppRadius.medium))
-        .overlay(RoundedRectangle(cornerRadius: AppRadius.medium).stroke(AppColor.border, lineWidth: 1))
     }
 }
 
