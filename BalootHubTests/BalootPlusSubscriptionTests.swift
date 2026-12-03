@@ -86,12 +86,21 @@ final class BalootPlusStoreKitTests: XCTestCase {
         XCTAssertEqual(restored.purchaseState, .purchased)
         XCTAssertEqual(restored.purchasedProductIDs, store.purchasedProductIDs)
 
+        let entitlement = await Transaction.currentEntitlement(for: product.id)
+        let verifiedPurchase = try XCTUnwrap(entitlement, "The test purchase must appear in StoreKit before expiration")
+        let transaction = try verifiedPurchase.payloadValue
+        try session.disableAutoRenewForTransaction(identifier: UInt(transaction.id))
         try session.expireSubscription(productIdentifier: product.id)
-        // The live updates listener must remove expired access without reopening the screen.
-        for _ in 0..<100 where store.purchasedProductIDs.contains(product.id) {
-            try await Task.sleep(for: .milliseconds(50))
+
+        // Distinguish failure to expire the test transaction from a stale app listener.
+        var expirationReachedStoreKit = false
+        for _ in 0..<150 {
+            expirationReachedStoreKit = await Transaction.currentEntitlement(for: product.id) == nil
+            if expirationReachedStoreKit && !store.purchasedProductIDs.contains(product.id) { break }
+            try await Task.sleep(for: .milliseconds(100))
         }
-        XCTAssertFalse(store.purchasedProductIDs.contains(product.id))
+        XCTAssertTrue(expirationReachedStoreKit, "StoreKit continued to report the expired product")
+        XCTAssertFalse(store.purchasedProductIDs.contains(product.id), "The open store retained the expired product")
     }
 
     func testRefundRemovesEntitlement() async throws {
@@ -130,26 +139,32 @@ final class BalootPlusStoreKitTests: XCTestCase {
     func testBillingGracePeriodKeepsEntitlement() async throws {
         let session = try await session()
         defer { session.clearTransactions() }
-        let productID = BalootPlusProduct.monthly.rawValue
+        session.timeRate = .monthlyRenewalEveryThirtySeconds
         session.shouldEnterBillingRetryOnRenewal = true
         session.billingGracePeriodIsEnabled = true
-        _ = try await session.buyProduct(identifier: productID)
-        try session.forceRenewalOfSubscription(productIdentifier: productID)
-        let products = try await Product.products(for: [productID])
-        let subscription = try XCTUnwrap(products.first?.subscription)
-        var statuses = try await subscription.status
-        // StoreKit Test publishes the simulated renewal asynchronously.
-        for _ in 0..<50 where !statuses.contains(where: { $0.state == .inGracePeriod }) {
-            try await Task.sleep(for: .milliseconds(100))
-            statuses = try await subscription.status
-        }
-        XCTAssertTrue(
-            statuses.contains { $0.state == .inGracePeriod },
-            "Observed subscription states: \(statuses.map { String(describing: $0.state) })"
-        )
+
         let store = SubscriptionStore()
+        await store.configure()
+        let product = try XCTUnwrap(store.product(for: .monthly))
+        let subscription = try XCTUnwrap(product.subscription)
+        await store.purchase(product)
+        XCTAssertEqual(store.purchaseState, .purchased)
+        XCTAssertTrue(store.purchasedProductIDs.contains(product.id))
+
+        // Exercise the scheduled renewal. Forcing renewal before StoreKit reports
+        // the original purchase can leave the test store without subscription status.
+        var sawGracePeriod = false
+        var observedStates: Set<String> = []
+        for _ in 0..<120 {
+            let statuses = try await subscription.status
+            observedStates.formUnion(statuses.map { String(describing: $0.state) })
+            sawGracePeriod = statuses.contains { $0.state == .inGracePeriod }
+            if sawGracePeriod { break }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        XCTAssertTrue(sawGracePeriod, "Observed subscription states: \(observedStates.sorted())")
         await store.refreshEntitlements()
-        XCTAssertTrue(store.purchasedProductIDs.contains(productID))
+        XCTAssertTrue(store.purchasedProductIDs.contains(product.id))
     }
 
     func testPendingApprovalDoesNotUnlockSubscription() async throws {
@@ -158,7 +173,13 @@ final class BalootPlusStoreKitTests: XCTestCase {
         session.askToBuyEnabled = true
         let store = SubscriptionStore()
         await store.loadProducts()
-        await store.purchase(try XCTUnwrap(store.product(for: .monthly)))
+        let product = try XCTUnwrap(store.product(for: .monthly))
+        await store.purchase(product) { product in
+            print("StoreKit Test: requesting Ask to Buy purchase")
+            let result = try await product.purchase()
+            print("StoreKit Test: Ask to Buy purchase returned")
+            return result
+        }
         XCTAssertEqual(store.purchaseState, .pending)
         XCTAssertTrue(store.purchasedProductIDs.isEmpty)
         XCTAssertFalse(store.isBusy)

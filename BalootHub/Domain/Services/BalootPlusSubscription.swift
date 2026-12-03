@@ -148,6 +148,7 @@ final class SubscriptionStore {
     private let configuration: BalootPlusSubscriptionConfiguration
     private let ownerEntitlementOverride: BalootPlusOwnerEntitlementOverride
     @ObservationIgnored private var transactionUpdatesTask: Task<Void, Never>?
+    @ObservationIgnored private var subscriptionStatusUpdatesTask: Task<Void, Never>?
     @ObservationIgnored private var entitlementRefreshGeneration = 0
 
     private(set) var products: [Product] = []
@@ -167,6 +168,7 @@ final class SubscriptionStore {
 
     deinit {
         transactionUpdatesTask?.cancel()
+        subscriptionStatusUpdatesTask?.cancel()
     }
 
     var productIDs: [String] {
@@ -195,6 +197,15 @@ final class SubscriptionStore {
             transactionUpdatesTask = Task { [weak self] in
                 for await result in Transaction.updates {
                     await self?.handleTransactionUpdate(result)
+                }
+            }
+        }
+
+        if subscriptionStatusUpdatesTask == nil {
+            subscriptionStatusUpdatesTask = Task { [weak self] in
+                // Expiration can change the subscription status without creating a transaction.
+                for await _ in Product.SubscriptionInfo.Status.updates {
+                    await self?.refreshEntitlements()
                 }
             }
         }
