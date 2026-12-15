@@ -1,97 +1,184 @@
 import SwiftUI
 import Combine
 
-private struct OnlineSeat: Decodable, Identifiable, Sendable {
+struct OnlineSeat: Decodable, Identifiable, Sendable {
     let seat: Int
     let name: String
     let ready: Bool
     var id: Int { seat }
 }
-private struct OnlineCard: Decodable, Identifiable, Sendable { let id: String; let label: String }
-private struct OnlineChoice: Decodable, Identifiable, Sendable { let id: Int; let label: String }
-private struct OnlineTableCard: Decodable, Identifiable, Sendable { let id: String; let playerID: String; let label: String }
-private struct OnlinePlayer: Decodable, Identifiable, Sendable {
+struct OnlineCard: Decodable, Identifiable, Sendable { let id: String; let label: String }
+struct OnlineChoice: Decodable, Identifiable, Sendable { let id: Int; let label: String }
+struct OnlineTableCard: Decodable, Identifiable, Sendable { let id: String; let playerID: String; let label: String }
+struct OnlinePlayer: Decodable, Identifiable, Sendable {
     let id: String; let name: String; let seat: Int; let teamID: String; let count: Int
 }
-private struct OnlineScore: Decodable, Sendable { let teamPoints: [String: Int] }
-private struct OnlineGame: Decodable, Sendable {
+struct OnlineScore: Decodable, Sendable { let teamPoints: [String: Int] }
+struct OnlineGame: Decodable, Sendable {
     let phase: String; let round: Int; let playerID: String; let players: [OnlinePlayer]
     let hand: [OnlineCard]; let turnPlayerID: String?; let actions: [OnlineChoice]
     let completedTricks: Int; let bidding: [String]; let table: [OnlineTableCard]; let result: OnlineScore?
 }
-private struct OnlineRoom: Decodable, Sendable {
+struct OnlineRoom: Decodable, Sendable {
     let code: String; let token: String?; let revision: Int; let seat: Int
     let started: Bool; let host: Bool; let players: [OnlineSeat]; let game: OnlineGame?
 }
 
 @MainActor
-private final class OnlineBalootModel: ObservableObject {
-    @Published var room: OnlineRoom?
-    @Published var error: String?
-    @Published var busy = false
-    private var token: String?
-    private let base = URL(string: "https://romantic-creation-production-019c.up.railway.app")!
-    private let session = URLSession(configuration: .ephemeral)
+final class OnlineBalootModel: ObservableObject {
+    @Published private(set) var room: OnlineRoom?
+    @Published private(set) var busy = false
+    @Published private var actionError: String?
+    @Published private var refreshError: String?
 
-    private func request(_ path: String, body: [String: String]? = nil, raw: Data? = nil) async throws -> Data {
+    var error: String? { actionError ?? refreshError }
+
+    private var token: String?
+    private var operation = 0
+    private var isRefreshing = false
+    private let base = URL(string: "https://romantic-creation-production-019c.up.railway.app")!
+    private let send: (URLRequest) async throws -> (Data, URLResponse)
+
+    convenience init() {
+        let session = URLSession(configuration: .ephemeral)
+        self.init(send: { try await session.data(for: $0) })
+    }
+
+    init(send: @escaping (URLRequest) async throws -> (Data, URLResponse)) {
+        self.send = send
+    }
+
+    private func request(_ path: String, body: Data? = nil) async throws -> Data {
         var request = URLRequest(url: base.appendingPathComponent(path))
         request.timeoutInterval = 15
         request.cachePolicy = .reloadIgnoringLocalCacheData
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        if body != nil || raw != nil {
+        if let body {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try raw ?? JSONEncoder().encode(body ?? [:])
+            request.httpBody = body
         }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await send(request)
         guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        guard (200..<300).contains(response.statusCode) else {
-            if [404, 410].contains(response.statusCode) { room = nil; token = nil }
-            if response.statusCode == 409 { throw OnlineError.message("تغيّرت حالة الغرفة أو لم يجهز اللاعبون الأربعة بعد، حدّث المحاولة") }
-            if response.statusCode == 429 { throw OnlineError.message("طلبات كثيرة، انتظر قليلًا ثم حاول") }
-            throw OnlineError.message("تعذر تنفيذ الطلب، تحقق من الغرفة والدور والاتصال")
+        switch response.statusCode {
+        case 200..<300: return data
+        case 404, 410: throw OnlineError.closed
+        case 409:
+            let reason = try? JSONDecoder().decode(ServerFailure.self, from: data).error
+            if reason == "stale_revision" { throw OnlineError.staleRevision }
+            if reason == "not_ready" { throw OnlineError.message("انتظر حتى يصبح اللاعبون الأربعة جاهزين") }
+            if reason == "room_full" { throw OnlineError.message("الغرفة مكتملة") }
+            if reason == "match_started" { throw OnlineError.message("بدأت المباراة في هذه الغرفة") }
+            throw OnlineError.message("تغيّرت حالة الغرفة، حدّث المحاولة")
+        case 429: throw OnlineError.message("طلبات كثيرة، انتظر قليلًا ثم حاول")
+        default: throw OnlineError.message("تعذر تنفيذ الطلب، تحقق من الغرفة والدور والاتصال")
         }
-        return data
     }
+
+    private struct ServerFailure: Decodable { let error: String }
+
     private enum OnlineError: LocalizedError {
+        case closed
+        case staleRevision
         case message(String)
-        var errorDescription: String? { if case let .message(text) = self { return text }; return nil }
+
+        var errorDescription: String? {
+            switch self {
+            case .closed: "الغرفة غير موجودة أو انتهت"
+            case .staleRevision: "تغيّرت حالة المباراة. راجع الحركات المتاحة ثم أعد اختيار حركتك"
+            case .message(let message): message
+            }
+        }
     }
+
     private func update(_ data: Data) throws {
         let next = try JSONDecoder().decode(OnlineRoom.self, from: data)
+        if let room, next.code == room.code, next.revision < room.revision { return }
         if let newToken = next.token { token = newToken }
         room = next
     }
+
+    private func clearRoom() {
+        room = nil
+        token = nil
+    }
+
+    private func beginAction() {
+        operation &+= 1
+        busy = true
+        actionError = nil
+        refreshError = nil
+    }
+
     func enter(name: String, code: String?) async {
-        guard !busy else { return }; busy = true; error = nil; defer { busy = false }
+        guard room == nil, !busy else { return }
+        beginAction()
+        defer { busy = false }
         do {
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { throw OnlineError.message("اكتب اسمًا مستعارًا") }
             let path: String
             if let code {
                 let value = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-                guard value.count == 8, value.allSatisfy({ "0123456789ABCDEF".contains($0) }) else { throw OnlineError.message("رمز الغرفة ثمانية أحرف وأرقام") }
+                guard value.count == 8, value.allSatisfy({ "0123456789ABCDEF".contains($0) }) else {
+                    throw OnlineError.message("رمز الغرفة ثمانية أحرف وأرقام")
+                }
                 path = "v1/rooms/\(value)/join"
-            } else { path = "v1/rooms" }
-            try update(await request(path, body: ["name": trimmed]))
-        } catch { self.error = error.localizedDescription }
+            } else {
+                path = "v1/rooms"
+            }
+            try update(await request(path, body: JSONEncoder().encode(["name": trimmed])))
+        } catch { actionError = error.localizedDescription }
     }
+
     func refresh() async {
-        guard let room, !busy else { return }
-        do { try update(await request("v1/rooms/\(room.code)")); error = nil }
-        catch is CancellationError { }
-        catch let failure as URLError where failure.code == .cancelled { }
-        catch { self.error = error.localizedDescription }
+        guard let room, !busy, !isRefreshing else { return }
+        let refreshOperation = operation
+        isRefreshing = true
+        defer { isRefreshing = false }
+        do {
+            let data = try await request("v1/rooms/\(room.code)")
+            guard refreshOperation == operation, !Task.isCancelled else { return }
+            try update(data)
+            refreshError = nil
+        } catch {
+            guard refreshOperation == operation, !Task.isCancelled,
+                  (error as? URLError)?.code != .cancelled else { return }
+            if case OnlineError.closed = error { clearRoom() }
+            refreshError = error.localizedDescription
+        }
     }
+
     func action(_ op: String, index: Int? = nil) async {
-        guard let room, !busy else { return }; busy = true; error = nil; defer { busy = false }
+        guard let room, !busy else { return }
+        beginAction()
+        defer { busy = false }
+
         do {
             var body: [String: Any] = ["revision": room.revision]
-            if op == "ready" { body["ready"] = !(room.players.first { $0.seat == room.seat }?.ready ?? false) }
+            if op == "ready" {
+                body["ready"] = !(room.players.first { $0.seat == room.seat }?.ready ?? false)
+            }
             if let index { body["index"] = index }
-            let data = try await request("v1/rooms/\(room.code)/\(op)", raw: JSONSerialization.data(withJSONObject: body))
-            if op == "leave" { self.room = nil; token = nil } else { try update(data) }
-        } catch { self.error = error.localizedDescription }
+            let data = try await request("v1/rooms/\(room.code)/\(op)", body: JSONSerialization.data(withJSONObject: body))
+            if op == "leave" {
+                clearRoom()
+            } else {
+                try update(data)
+            }
+        } catch OnlineError.staleRevision {
+            // Never replay a move index against a new set of legal moves.
+            do {
+                try update(await request("v1/rooms/\(room.code)"))
+                actionError = OnlineError.staleRevision.localizedDescription
+            } catch {
+                if case OnlineError.closed = error { clearRoom() }
+                actionError = error.localizedDescription
+            }
+        } catch {
+            if case OnlineError.closed = error { clearRoom() }
+            actionError = error.localizedDescription
+        }
     }
 }
 
@@ -99,6 +186,7 @@ struct OnlineBalootView: View {
     @StateObject private var model = OnlineBalootModel()
     @State private var name = ""
     @State private var code = ""
+    @State private var confirmLeavingMatch = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -147,7 +235,13 @@ struct OnlineBalootView: View {
                 }
                 Section {
                     Button("تحديث") { Task { await model.refresh() } }
-                    Button("مغادرة الغرفة", role: .destructive) { Task { await model.action("leave") } }
+                    Button("مغادرة الغرفة", role: .destructive) {
+                        if room.started {
+                            confirmLeavingMatch = true
+                        } else {
+                            Task { await model.action("leave") }
+                        }
+                    }
                     Text("مغادرة مباراة جارية تغلق الغرفة للجميع، تبقى جلستك محفوظة في الذاكرة عند انقطاع الشبكة ما دامت هذه الشاشة مفتوحة")
                 }
             } else {
@@ -166,6 +260,11 @@ struct OnlineBalootView: View {
         }
         .disabled(model.busy)
         .navigationTitle("بلوت عبر الإنترنت")
+        .confirmationDialog("مغادرة المباراة؟", isPresented: $confirmLeavingMatch, titleVisibility: .visible) {
+            Button("مغادرة الغرفة", role: .destructive) { Task { await model.action("leave") } }
+        } message: {
+            Text("ستنتهي المباراة وتُغلق الغرفة لجميع اللاعبين.")
+        }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {

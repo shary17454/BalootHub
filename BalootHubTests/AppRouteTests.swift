@@ -183,3 +183,90 @@ final class AppRouteTests: XCTestCase {
         XCTAssertEqual(environment.catalogPath, [.gameDetails(slug: "baloot-classic")])
     }
 }
+
+@MainActor
+final class OnlineBalootRoomTests: XCTestCase {
+    func testDelayedRefreshCannotRestoreRoomAfterLeave() async {
+        let refreshStarted = expectation(description: "Poll started")
+        var pendingRefresh: CheckedContinuation<Void, Never>?
+        let model = OnlineBalootModel { request in
+            let path = try XCTUnwrap(request.url?.path)
+            if request.httpMethod == "GET" {
+                await withCheckedContinuation {
+                    pendingRefresh = $0
+                    refreshStarted.fulfill()
+                }
+                return try Self.response(request, json: Self.room(revision: 1))
+            }
+            if path.hasSuffix("/leave") {
+                return try Self.response(request, json: #"{"closed":true}"#)
+            }
+            return try Self.response(request, json: Self.room(revision: 1, includesToken: true))
+        }
+
+        await model.enter(name: "لاعب", code: nil)
+        XCTAssertEqual(model.room?.revision, 1)
+        let poll = Task { await model.refresh() }
+        await fulfillment(of: [refreshStarted], timeout: 2)
+        await model.action("leave")
+        XCTAssertNil(model.room)
+        pendingRefresh?.resume()
+        await poll.value
+        XCTAssertNil(model.room)
+        XCTAssertNil(model.error)
+    }
+
+    func testStaleMoveRefreshesOnceAndKeepsNoticeVisible() async {
+        var requestedMoves = 0
+        var refreshRequests = 0
+        let model = OnlineBalootModel { request in
+            let path = try XCTUnwrap(request.url?.path)
+            if path.hasSuffix("/action") {
+                requestedMoves += 1
+                return try Self.response(request, status: 409, json: #"{"error":"stale_revision"}"#)
+            }
+            if request.httpMethod == "GET" {
+                refreshRequests += 1
+                return try Self.response(request, json: Self.room(revision: 2))
+            }
+            return try Self.response(request, json: Self.room(revision: 1, includesToken: true))
+        }
+
+        await model.enter(name: "لاعب", code: nil)
+        await model.action("action", index: 0)
+        XCTAssertEqual(requestedMoves, 1)
+        XCTAssertEqual(refreshRequests, 1)
+        XCTAssertEqual(model.room?.revision, 2)
+        let moveNotice = model.error
+        XCTAssertNotNil(moveNotice)
+        await model.refresh()
+        XCTAssertEqual(model.error, moveNotice)
+        XCTAssertEqual(requestedMoves, 1)
+    }
+
+    func testOlderSnapshotCannotRollBackCurrentRoom() async {
+        let model = OnlineBalootModel { request in
+            if request.httpMethod == "GET" {
+                return try Self.response(request, json: Self.room(revision: 2))
+            }
+            return try Self.response(request, json: Self.room(revision: 3, includesToken: true))
+        }
+
+        await model.enter(name: "لاعب", code: nil)
+        await model.refresh()
+        XCTAssertEqual(model.room?.revision, 3)
+    }
+
+    private static func room(revision: Int, includesToken: Bool = false) -> String {
+        let token = includesToken ? #""token":"test-session","# : ""
+        return """
+        {\(token)"code":"ABCD1234","revision":\(revision),"seat":0,"started":false,"host":true,"players":[]}
+        """
+    }
+
+    private static func response(_ request: URLRequest, status: Int = 200, json: String) throws -> (Data, URLResponse) {
+        let url = try XCTUnwrap(request.url)
+        let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil))
+        return (Data(json.utf8), response)
+    }
+}
