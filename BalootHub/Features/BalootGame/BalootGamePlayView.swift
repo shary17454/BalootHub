@@ -117,8 +117,8 @@ struct BalootGamePlayView: View {
                 .accessibilityLabel("إنهاء الجولة")
             }
         }
-        .sheet(isPresented: $isPresentingRules) {
-            NavigationStack { RulesView(slug: slug) }
+        .navigationDestination(isPresented: $isPresentingRules) {
+            RulesView(slug: slug)
         }
         .sheet(isPresented: $isPresentingReplay) {
             NavigationStack {

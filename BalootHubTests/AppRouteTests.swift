@@ -257,6 +257,25 @@ final class OnlineBalootRoomTests: XCTestCase {
         XCTAssertEqual(model.room?.revision, 3)
     }
 
+    func testRoomHandUsesTheServerLegalMoveAndRendersTheRightCard() throws {
+        let data = Data("""
+        {
+          "phase":"playing","round":1,"playerID":"local","completedTricks":2,
+          "players":[{"id":"local","name":"أحمد","seat":0,"teamID":"a","count":2}],
+          "hand":[{"id":"4DF1B369-9924-4ADE-9220-8B91CF074F3C","label":"A♥"},
+                  {"id":"BAACB702-7F38-46DA-BB70-D909BCBCDECD","label":"K♠"}],
+          "actions":[{"id":4,"label":"أحمد لعب A♥"}],"bidding":[],"table":[]
+        }
+        """.utf8)
+        let game = try JSONDecoder().decode(OnlineGame.self, from: data)
+        let legal = try XCTUnwrap(game.hand.first)
+        let unavailable = try XCTUnwrap(game.hand.last)
+
+        XCTAssertEqual(legal.playingCard?.displayLabel, "A♥")
+        XCTAssertEqual(game.action(for: legal)?.id, 4)
+        XCTAssertNil(game.action(for: unavailable))
+    }
+
     private static func room(revision: Int, includesToken: Bool = false) -> String {
         let token = includesToken ? #""token":"test-session","# : ""
         return """

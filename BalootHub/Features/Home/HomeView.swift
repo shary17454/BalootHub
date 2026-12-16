@@ -181,8 +181,8 @@ struct HomeView: View {
 
     private var workflowSection: some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            if let primary = CatalogPresentation.workflowActions.first {
-                workflowActionButton(primary, isPrimary: true)
+            ForEach(CatalogPresentation.workflowActions.filter { ["play", "online", "learn"].contains($0.id) }) { action in
+                workflowActionButton(action, isPrimary: action.id == "play")
             }
 
             LazyVGrid(
@@ -190,7 +190,7 @@ struct HomeView: View {
                 alignment: .leading,
                 spacing: AppSpacing.sm
             ) {
-                ForEach(CatalogPresentation.workflowActions.dropFirst()) { action in
+                ForEach(CatalogPresentation.workflowActions.filter { ["score", "library"].contains($0.id) }) { action in
                     workflowActionButton(action)
                 }
             }

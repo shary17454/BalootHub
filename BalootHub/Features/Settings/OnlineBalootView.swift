@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import BalootEngine
 
 struct OnlineSeat: Decodable, Identifiable, Sendable {
     let seat: Int
@@ -7,7 +8,17 @@ struct OnlineSeat: Decodable, Identifiable, Sendable {
     let ready: Bool
     var id: Int { seat }
 }
-struct OnlineCard: Decodable, Identifiable, Sendable { let id: String; let label: String }
+struct OnlineCard: Decodable, Identifiable, Sendable {
+    let id: String
+    let label: String
+
+    var playingCard: PlayingCard? {
+        guard let id = UUID(uuidString: id),
+              let suit = Suit.allCases.first(where: { label.hasSuffix($0.symbol) }),
+              let rank = Rank.allCases.first(where: { $0.shortLabel + suit.symbol == label }) else { return nil }
+        return PlayingCard(id: id, suit: suit, rank: rank)
+    }
+}
 struct OnlineChoice: Decodable, Identifiable, Sendable { let id: Int; let label: String }
 struct OnlineTableCard: Decodable, Identifiable, Sendable { let id: String; let playerID: String; let label: String }
 struct OnlinePlayer: Decodable, Identifiable, Sendable {
@@ -17,7 +28,14 @@ struct OnlineScore: Decodable, Sendable { let teamPoints: [String: Int] }
 struct OnlineGame: Decodable, Sendable {
     let phase: String; let round: Int; let playerID: String; let players: [OnlinePlayer]
     let hand: [OnlineCard]; let turnPlayerID: String?; let actions: [OnlineChoice]
+    let upCard: OnlineCard?
     let completedTricks: Int; let bidding: [String]; let table: [OnlineTableCard]; let result: OnlineScore?
+
+    func action(for card: OnlineCard) -> OnlineChoice? {
+        guard phase == "playing", let player = players.first(where: { $0.id == playerID }) else { return nil }
+        // The existing server identifies plays by a summary and a revision-scoped index.
+        return actions.first { $0.label == "\(player.name) لعب \(card.label)" }
+    }
 }
 struct OnlineRoom: Decodable, Sendable {
     let code: String; let token: String?; let revision: Int; let seat: Int
@@ -190,86 +208,242 @@ struct OnlineBalootView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        Form {
-            if let room = model.room {
-                Section("الغرفة \(room.code)") {
-                    ShareLink(item: room.code) { Label("مشاركة رمز الغرفة", systemImage: "square.and.arrow.up") }
-                    ForEach(room.players) { player in
-                        Text("\(player.seat + 1)  \(player.name.isEmpty ? "مقعد شاغر" : player.name) \(player.ready ? "✓" : "")")
-                    }
-                    if !room.started {
-                        Button("تغيير الجاهزية") { Task { await model.action("ready") } }
-                        if room.host { Button("بدء المباراة") { Task { await model.action("start") } } }
-                    }
-                }
-                if let game = room.game {
-                    Section("الجولة \(game.round) — الأكلات \(game.completedTricks) من ٨") {
-                        if let player = game.players.first(where: { $0.id == game.turnPlayerID }) { Text("الدور: \(player.name)") }
-                        ForEach(game.players) { Text("\($0.name): \($0.count) ورقة") }
-                        ForEach(Array(game.bidding.enumerated()), id: \.offset) { Text($0.element) }
-                    }
-                    Section("أوراقك") {
-                        ScrollView(.horizontal) {
-                            HStack { ForEach(game.hand) { card in Text(card.label).padding(10).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 8)) } }
-                        }
-                    }
-                    Section("أوراق الطاولة") {
-                        ForEach(game.table) { card in
-                            Text("\(game.players.first { $0.id == card.playerID }?.name ?? "لاعب"): \(card.label)")
-                        }
-                    }
-                    if !game.actions.isEmpty {
-                        Section("الحركات المتاحة حسب قواعد البلوت") {
-                            ForEach(game.actions) { choice in Button(choice.label) { Task { await model.action("action", index: choice.id) } } }
-                        }
-                    }
-                    if let result = game.result {
-                        Section("نتيجة الجولة") {
-                            ForEach(result.teamPoints.keys.sorted(), id: \.self) { team in
-                                let members = game.players.filter { $0.teamID == team }.map(\.name).joined(separator: " و ")
-                                Text("\(members): \(result.teamPoints[team] ?? 0)")
-                            }
-                            if room.host { Button("الجولة التالية") { Task { await model.action("next") } } }
-                        }
-                    }
-                }
-                Section {
-                    Button("تحديث") { Task { await model.refresh() } }
-                    Button("مغادرة الغرفة", role: .destructive) {
-                        if room.started {
-                            confirmLeavingMatch = true
-                        } else {
-                            Task { await model.action("leave") }
-                        }
-                    }
-                    Text("مغادرة مباراة جارية تغلق الغرفة للجميع، تبقى جلستك محفوظة في الذاكرة عند انقطاع الشبكة ما دامت هذه الشاشة مفتوحة")
-                }
+        Group {
+            if let room = model.room, let game = room.game {
+                match(room, game: game)
             } else {
-                Section("اللعب مع ثلاثة أصدقاء") {
-                    TextField("اسم مستعار", text: $name).textContentType(.nickname)
-                    Button("إنشاء غرفة خاصة") { Task { await model.enter(name: name, code: nil) } }
-                    TextField("رمز الغرفة", text: $code).textInputAutocapitalization(.characters).autocorrectionDisabled()
-                    Button("الانضمام إلى غرفة") { Task { await model.enter(name: name, code: code) } }
-                }
-                Section("الخصوصية") {
-                    Text("عند إنشاء غرفة أو الانضمام ترسل الخدمة الاسم المستعار وحركات اللعب إلى الخادم لإدارة المباراة، لا ترسل أوراق خصومك إلى جهازك ولا تستخدم الميكروفون، الغرف مؤقتة وتنتهي بعد الخمول، اللعب المحلي متاح دون اتصال")
-                }
+                lobby
             }
-            if let error = model.error { Section { Text(error).foregroundStyle(.red) } }
-            if model.busy { ProgressView("جارٍ الاتصال") }
         }
         .disabled(model.busy)
-        .navigationTitle("بلوت عبر الإنترنت")
+        .overlay(alignment: .bottomTrailing) {
+            if model.busy {
+                ProgressView().padding(12).background(.regularMaterial, in: Circle())
+                    .padding(12).accessibilityLabel("جارٍ الاتصال")
+            }
+        }
+        .navigationTitle(model.room?.game == nil ? "العب مع الأصدقاء" : "طاولة الأصدقاء")
+        .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("مغادرة المباراة؟", isPresented: $confirmLeavingMatch, titleVisibility: .visible) {
             Button("مغادرة الغرفة", role: .destructive) { Task { await model.action("leave") } }
         } message: {
             Text("ستنتهي المباراة وتُغلق الغرفة لجميع اللاعبين.")
         }
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
+        .task(id: scenePhase == .active ? model.room?.code : nil) {
+            guard scenePhase == .active, model.room != nil else { return }
             while !Task.isCancelled {
                 await model.refresh()
                 do { try await Task.sleep(for: .seconds(2)) } catch { break }
+            }
+        }
+    }
+
+    private var lobby: some View {
+        Form {
+            if let room = model.room {
+                let occupied = room.players.filter { !$0.name.isEmpty }
+                let ready = room.players.first { $0.seat == room.seat }?.ready == true
+                let canStart = occupied.count == 4 && occupied.allSatisfy(\.ready)
+
+                Section {
+                    ShareLink(item: room.code) {
+                        Label("دعوة الأصدقاء", systemImage: "square.and.arrow.up")
+                    }
+                    ForEach(room.players) { player in
+                        HStack {
+                            Text(player.name.isEmpty ? "مقعد شاغر" : player.name)
+                            if !player.name.isEmpty {
+                                Spacer()
+                                Text(player.ready ? "جاهز" : "غير جاهز")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    Button(ready ? "إلغاء جاهزيتي" : "أنا جاهز") {
+                        Task { await model.action("ready") }
+                    }
+                    if room.host {
+                        Button("بدء المباراة") { Task { await model.action("start") } }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!canStart)
+                    }
+                } header: {
+                    Text("غرفة \(room.code) · \(occupied.count) من ٤")
+                } footer: {
+                    Text("تبدأ المباراة عندما يجتمع أربعة لاعبين ويؤكد كل منهم جاهزيته.")
+                }
+                Section { roomControls(started: room.started) }
+            } else {
+                Section {
+                    TextField("اسمك المستعار", text: $name).textContentType(.nickname)
+                } header: {
+                    Text("مباراة بلوت مباشرة لأربعة لاعبين")
+                } footer: {
+                    Text("يظهر اسمك المستعار لأصدقائك في الغرفة.")
+                }
+                Section("إنشاء غرفة") {
+                    Button("أنشئ غرفة وادعُ أصدقاءك") { Task { await model.enter(name: name, code: nil) } }
+                }
+                Section("الانضمام إلى غرفة") {
+                    TextField("رمز الدعوة", text: $code)
+                        .textInputAutocapitalization(.characters).autocorrectionDisabled()
+                    Button("انضم بالرمز") { Task { await model.enter(name: name, code: code) } }
+                }
+                DisclosureGroup("خصوصية الغرف") {
+                    Text("تُرسل الأسماء المستعارة وحركات اللعب إلى خدمة الغرف لإدارة المباراة. الغرف مؤقتة، واللعب المحلي متاح دون اتصال.")
+                        .font(.footnote)
+                }
+            }
+            if let error = model.error { Section { Text(error).foregroundStyle(.red) } }
+        }
+    }
+
+    private func match(_ room: OnlineRoom, game: OnlineGame) -> some View {
+        let cardActions = game.hand.compactMap { game.action(for: $0)?.id }
+        let otherActions = game.actions.filter { !cardActions.contains($0.id) }
+        return ScrollView {
+            VStack(spacing: 12) {
+                Text("الجولة \(game.round) · الأكلات \(game.completedTricks) من ٨")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Text(turnLabel(game))
+                    .font(.headline).multilineTextAlignment(.center)
+                if let error = model.error {
+                    Text(error).foregroundStyle(.red).font(.subheadline)
+                }
+                felt(room: room, game: game)
+                if game.phase == "bidding", let upCard = game.upCard {
+                    HStack {
+                        Text("الورقة المكشوفة")
+                        face(id: upCard.id, label: upCard.label)
+                    }
+                }
+                if !otherActions.isEmpty {
+                    VStack(spacing: 8) {
+                        ForEach(otherActions) { choice in
+                            Button(choice.label) { play(choice) }
+                                .buttonStyle(.borderedProminent)
+                        }
+                    }
+                }
+                if !game.hand.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(!cardActions.isEmpty ? "اضغط ورقة متاحة للعبها" : "أوراقك").font(.headline)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 60), spacing: 8)], spacing: 8) {
+                            ForEach(game.hand) { card in
+                                if let choice = game.action(for: card) {
+                                    Button { play(choice) } label: {
+                                        face(id: card.id, label: card.label, playable: true)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityHint("العب هذه الورقة")
+                                } else {
+                                    face(id: card.id, label: card.label)
+                                }
+                            }
+                        }
+                    }
+                }
+                if let result = game.result {
+                    VStack(spacing: 8) {
+                        Text("نتيجة الجولة").font(.headline)
+                        ForEach(result.teamPoints.keys.sorted(), id: \.self) { team in
+                            let names = game.players.filter { $0.teamID == team }.map(\.name).joined(separator: " و ")
+                            Text("\(names): \(result.teamPoints[team] ?? 0)")
+                        }
+                        if room.host {
+                            Button("الجولة التالية") { Task { await model.action("next") } }
+                                .buttonStyle(.borderedProminent)
+                        }
+                    }
+                }
+                if !game.bidding.isEmpty {
+                    DisclosureGroup("سجل المزايدة") {
+                        ForEach(Array(game.bidding.enumerated()), id: \.offset) { Text($0.element) }
+                    }
+                }
+            }
+            .padding(16)
+            .adaptiveContentWidth(AppLayout.wideContentWidth)
+        }
+        .refreshable { await model.refresh() }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu("الغرفة", systemImage: "ellipsis.circle") { roomControls(started: true) }
+            }
+        }
+    }
+
+    private func felt(room: OnlineRoom, game: OnlineGame) -> some View {
+        VStack(spacing: 10) {
+            seat((room.seat + 2) % 4, game: game)
+            HStack(alignment: .top, spacing: 8) {
+                seat((room.seat + 1) % 4, game: game)
+                VStack(spacing: 4) {
+                    Image(systemName: "suit.spade.fill").accessibilityHidden(true)
+                    Text("وسط الطاولة").font(.caption)
+                }
+                .foregroundStyle(.white.opacity(0.8))
+                .frame(maxWidth: .infinity, minHeight: 50)
+                seat((room.seat + 3) % 4, game: game)
+            }
+            seat(room.seat, game: game)
+        }
+        .padding(12)
+        .background(Color(red: 0.04, green: 0.25, blue: 0.19), in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    @ViewBuilder
+    private func seat(_ number: Int, game: OnlineGame) -> some View {
+        if let player = game.players.first(where: { $0.seat == number }) {
+            let isTurn = game.turnPlayerID == player.id
+            VStack(spacing: 4) {
+                Label(player.id == game.playerID ? "أنت" : player.name, systemImage: isTurn ? "arrowtriangle.forward.fill" : "person.fill")
+                    .font(.caption.bold()).multilineTextAlignment(.center)
+                    .accessibilityAddTraits(isTurn ? [.isSelected] : [])
+                Text("\(player.count) ورقة").font(.caption2)
+                if let played = game.table.first(where: { $0.playerID == player.id }) {
+                    face(id: played.id, label: played.label)
+                }
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .padding(6)
+            .background(.white.opacity(isTurn ? 0.2 : 0.08), in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    @ViewBuilder
+    private func face(id: String, label: String, playable: Bool = false) -> some View {
+        if let card = OnlineCard(id: id, label: label).playingCard {
+            PlayingCardFaceView(card: card, isHighlighted: playable, width: 44)
+        } else {
+            Text(label).padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private func turnLabel(_ game: OnlineGame) -> String {
+        if game.result != nil { return "انتهت الجولة" }
+        guard let player = game.players.first(where: { $0.id == game.turnPlayerID }) else {
+            return "بانتظار حركة"
+        }
+        if player.id == game.playerID {
+            return game.phase == "bidding" ? "دورك في المزايدة" : "دورك الآن"
+        }
+        return "الدور على \(player.name)"
+    }
+
+    private func play(_ choice: OnlineChoice) {
+        Task { await model.action("action", index: choice.id) }
+    }
+
+    @ViewBuilder
+    private func roomControls(started: Bool) -> some View {
+        Button("تحديث") { Task { await model.refresh() } }
+        Button("مغادرة الغرفة", role: .destructive) {
+            if started {
+                confirmLeavingMatch = true
+            } else {
+                Task { await model.action("leave") }
             }
         }
     }
