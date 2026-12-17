@@ -100,7 +100,7 @@ jobs:
           xcodebuild build -project BalootHub.xcodeproj -scheme BalootHub \
             -configuration Release -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
       - name: حفظ الأدلة
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: ios-${{ matrix.runtime }}-verification
@@ -109,4 +109,4 @@ jobs:
             xcode-version.txt
             simulator-sdk.txt
             source-commit.txt
-          retention-days: 14
+          retention-days: 3
